@@ -14,6 +14,10 @@ export function getCostPerUnit(qty: number, unit: 'kg' | 'g' | 'litre' | 'ml', c
   return cost / qty; // Cost per gram or per ml
 }
 
+export function withDerivedRate(i: Ingredient): Ingredient {
+  return { ...i, costPerUnit: getCostPerUnit(i.purchaseQty, i.purchaseUnit, i.purchaseCost) };
+}
+
 // Initial ingredients parsed from spreadsheet
 export const initialIngredients: Ingredient[] = [
   { id: '1', name: 'Rice', purchaseQty: 1, purchaseUnit: 'kg', purchaseCost: 59.8, costPerUnit: 59.8 / 1000 },

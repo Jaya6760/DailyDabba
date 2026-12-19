@@ -12,6 +12,7 @@ import {
   initialGasConfig,
   initialRecipes,
   getCostPerUnit,
+  withDerivedRate,
 } from './data';
 import { calculateDefaultServingCost, getDefaultServingAmount, getDefaultServingUnit, validateRecipe } from './utils';
 
@@ -144,7 +145,7 @@ export default function App() {
         throw ingErr || convErr || gasErr || recipesErr;
       }
 
-      if (ingredientsData && ingredientsData.length > 0) setIngredients(ingredientsData as Ingredient[]);
+      if (ingredientsData && ingredientsData.length > 0) setIngredients((ingredientsData as Ingredient[]).map(withDerivedRate));
       if (conversionsData && conversionsData.length > 0) setConversions(conversionsData as TeaspoonConversion[]);
       if (gasData && gasData.length > 0) setGasConfig(gasData[0] as GasConfig & { id: string });
       if (recipesData && recipesData.length > 0) setRecipes(recipesData as Recipe[]);
@@ -168,7 +169,7 @@ export default function App() {
           throw ingErr || convErr || gasErr || recipesErr;
         }
 
-        const loadedIngredients = ingredientsData && ingredientsData.length > 0 ? ingredientsData as Ingredient[] : initialIngredients;
+        const loadedIngredients = ingredientsData && ingredientsData.length > 0 ? (ingredientsData as Ingredient[]).map(withDerivedRate) : initialIngredients;
         const loadedConversions = conversionsData && conversionsData.length > 0 ? conversionsData as TeaspoonConversion[] : initialConversions;
         const loadedGasConfig = gasData && gasData.length > 0 ? gasData[0] as GasConfig & { id: string } : initialGasConfig;
         const loadedRecipes = recipesData && recipesData.length > 0 ? recipesData as Recipe[] : initialRecipes;

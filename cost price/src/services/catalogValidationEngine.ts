@@ -8,6 +8,7 @@
  */
 
 import { Ingredient, TeaspoonConversion, GasConfig, Recipe } from '../types';
+import { getCostPerUnit } from '../data';
 import { UniversalKitchenIntent, IntentParsedIngredient } from '../server/ai/intentSchema';
 import { normalizeUnit } from './aiRecipeMatcher';
 import {
@@ -150,10 +151,7 @@ export function validateKitchenIntent(
     const purchaseQty = hasExplicitPackQty ? creation.purchaseQty! : (existing?.purchaseQty || 1);
     const purchaseUnit = creation.purchaseUnit || existing?.purchaseUnit || 'kg';
     const purchaseCost = creation.purchaseCost !== undefined ? creation.purchaseCost : 0;
-    const costPerUnit =
-      purchaseUnit === 'kg' || purchaseUnit === 'litre'
-        ? purchaseCost / (purchaseQty * 1000)
-        : purchaseCost / purchaseQty;
+    const costPerUnit = getCostPerUnit(purchaseQty, purchaseUnit, purchaseCost);
 
     if (creation.purchaseCost === undefined || creation.purchaseCost <= 0) {
       clarifications.push({
@@ -212,10 +210,7 @@ export function validateKitchenIntent(
     const purchaseUnit = update.purchaseUnit || existing?.purchaseUnit || 'kg';
     const purchaseCost =
       update.purchaseCost !== undefined ? update.purchaseCost : (existing?.purchaseCost || 0);
-    const costPerUnit =
-      purchaseUnit === 'kg' || purchaseUnit === 'litre'
-        ? purchaseCost / (purchaseQty * 1000)
-        : purchaseCost / purchaseQty;
+    const costPerUnit = getCostPerUnit(purchaseQty, purchaseUnit, purchaseCost);
 
     ingredientMutations.push({
       type: existing ? 'UPDATE' : 'CREATE',
