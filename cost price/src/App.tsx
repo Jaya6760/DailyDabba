@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import supabase from './supabaseClient';
 import { Ingredient, TeaspoonConversion, GasConfig, Recipe } from './types';
 import {
@@ -24,6 +24,8 @@ import RecipeDetail from './components/RecipeDetail';
 import RecipeEditor from './components/RecipeEditor';
 import AIRecipeImporter from './components/AIRecipeImporter';
 import AIKitchenAssistantModal from './components/AIKitchenAssistantModal';
+import Toaster from './components/Toaster';
+import { notify } from './services/notify';
 import {
   persistCreateIngredient,
   persistUpdateIngredient,
@@ -58,6 +60,8 @@ export default function App() {
   const [ingredients, setIngredients] = useState<Ingredient[]>(initialIngredients);
   const [conversions, setConversions] = useState<TeaspoonConversion[]>(initialConversions);
   const [gasConfig, setGasConfig] = useState<GasConfig>(initialGasConfig);
+  const lastSavedGas = useRef<GasConfig>(gasConfig);
+  const gasSaveTimer = useRef<number | undefined>(undefined);
   const [recipes, setRecipes] = useState<Recipe[]>(initialRecipes);
 
   const [isDbLoaded, setIsDbLoaded] = useState(false);
@@ -147,7 +151,11 @@ export default function App() {
 
       if (ingredientsData && ingredientsData.length > 0) setIngredients((ingredientsData as Ingredient[]).map(withDerivedRate));
       if (conversionsData && conversionsData.length > 0) setConversions(conversionsData as TeaspoonConversion[]);
-      if (gasData && gasData.length > 0) setGasConfig(gasData[0] as GasConfig & { id: string });
+      if (gasData && gasData.length > 0) {
+        const loadedGas = gasData[0] as GasConfig & { id: string };
+        setGasConfig(loadedGas);
+        lastSavedGas.current = loadedGas;
+      }
       if (recipesData && recipesData.length > 0) setRecipes(recipesData as Recipe[]);
       setIsDbLoaded(true);
     } catch (error) {
@@ -177,6 +185,7 @@ export default function App() {
         setIngredients(loadedIngredients);
         setConversions(loadedConversions);
         setGasConfig(loadedGasConfig);
+        lastSavedGas.current = loadedGasConfig;
         setRecipes(loadedRecipes);
         setSelectedRecipeId(prevId => prevId || loadedRecipes[0]?.id || null);
         setIsDbLoaded(true);
@@ -217,6 +226,9 @@ export default function App() {
     return () => {
       unsubscribe();
       window.removeEventListener('focus', handleFocus);
+      if (gasSaveTimer.current !== undefined) {
+        window.clearTimeout(gasSaveTimer.current);
+      }
     };
   }, [reloadCatalogFromDatabase]);
 
@@ -230,6 +242,13 @@ export default function App() {
     });
     return counts;
   }, [recipes]);
+
+  const reportSaveResult = (what: string, res: { success: boolean; error?: string }): boolean => {
+    if (res.success) return true;
+    console.error(`Save failed (${what}):`, res.error);
+    notify.error(`Could not save ${what}. Your change was undone. Check your connection and try again.`);
+    return false;
+  };
 
   // Master Ingredient Operations (Targeted Persistence)
   const handleAddIngredient = async (newIngProps: Omit<Ingredient, 'id' | 'costPerUnit'>) => {
@@ -247,24 +266,25 @@ export default function App() {
     setIngredients([newIng, ...ingredients]);
     const res = await persistCreateIngredient(newIng, ingredients);
     if (res.ingredients) setIngredients(res.ingredients);
-    broadcastCatalogMutation({ action: 'create_ingredient', id: newIng.id });
+    if (reportSaveResult('the ingredient', res)) broadcastCatalogMutation({ action: 'create_ingredient', id: newIng.id });
   };
 
   const handleEditIngredient = async (updatedIng: Ingredient) => {
     setIngredients(ingredients.map(i => (i.id === updatedIng.id ? updatedIng : i)));
     const res = await persistUpdateIngredient(updatedIng, ingredients, recipes, conversions, gasConfig);
     if (res.ingredients) setIngredients(res.ingredients);
-    broadcastCatalogMutation({ action: 'update_ingredient', id: updatedIng.id });
+    if (reportSaveResult('the ingredient', res)) broadcastCatalogMutation({ action: 'update_ingredient', id: updatedIng.id });
   };
 
   const handleDeleteIngredient = async (id: string) => {
     setIngredients(ingredients.filter(i => i.id !== id));
     const res = await persistDeleteIngredient(id, ingredients);
     if (res.ingredients) setIngredients(res.ingredients);
-    broadcastCatalogMutation({ action: 'delete_ingredient', id });
+    if (reportSaveResult('the ingredient', res)) broadcastCatalogMutation({ action: 'delete_ingredient', id });
   };
 
   const handleBulkImportIngredients = async (importedList: Ingredient[]) => {
+    const previous = ingredients;
     const updated = [...ingredients];
     const toUpsert: Ingredient[] = [];
     importedList.forEach(importedItem => {
@@ -298,10 +318,13 @@ export default function App() {
 
     setIngredients(updated);
     try {
-      await supabase.from('ingredients').upsert(toUpsert);
+      const { error } = await supabase.from('ingredients').upsert(toUpsert);
+      if (error) throw error;
       broadcastCatalogMutation({ action: 'bulk_import_ingredients', count: toUpsert.length });
-    } catch (e) {
-      console.warn('Bulk upsert ingredients warning', e);
+    } catch (e: any) {
+      setIngredients(previous);
+      console.error('Bulk import failed:', e);
+      notify.error('Bulk import failed. No ingredients were changed.');
     }
   };
 
@@ -314,40 +337,57 @@ export default function App() {
     setConversions([newConv, ...conversions]);
     const res = await persistSaveConversion(newConv, conversions, recipes, ingredients, gasConfig);
     if (res.conversions) setConversions(res.conversions);
-    broadcastCatalogMutation({ action: 'create_conversion', id: newConv.id });
+    if (reportSaveResult('the conversion', res)) broadcastCatalogMutation({ action: 'create_conversion', id: newConv.id });
   };
 
   const handleEditConversion = async (updatedConv: TeaspoonConversion) => {
     setConversions(conversions.map(c => (c.id === updatedConv.id ? updatedConv : c)));
     const res = await persistSaveConversion(updatedConv, conversions, recipes, ingredients, gasConfig);
     if (res.conversions) setConversions(res.conversions);
-    broadcastCatalogMutation({ action: 'update_conversion', id: updatedConv.id });
+    if (reportSaveResult('the conversion', res)) broadcastCatalogMutation({ action: 'update_conversion', id: updatedConv.id });
   };
 
   const handleDeleteConversion = async (id: string) => {
     setConversions(conversions.filter(c => c.id !== id));
     const res = await persistDeleteConversion(id, conversions);
     if (res.conversions) setConversions(res.conversions);
-    broadcastCatalogMutation({ action: 'delete_conversion', id });
+    if (reportSaveResult('the conversion', res)) broadcastCatalogMutation({ action: 'delete_conversion', id });
   };
 
   const handleResetConversions = async () => {
     if (window.confirm('Are you sure you want to restore conversions to standard defaults? This will overwrite manual changes.')) {
+      const previous = conversions;
       setConversions(initialConversions);
       try {
-        await supabase.from('conversions').upsert(initialConversions);
+        const { error } = await supabase.from('conversions').upsert(initialConversions);
+        if (error) throw error;
+        await reloadCatalogFromDatabase();
         broadcastCatalogMutation({ action: 'reset_conversions' });
-      } catch (e) {
-        console.warn('Conversions reset warning', e);
+      } catch (e: any) {
+        setConversions(previous);
+        console.error('Conversions reset failed:', e);
+        notify.error('Could not restore default conversions. Nothing was changed.');
       }
     }
   };
 
   // Gas Config Changes (Targeted Persistence)
-  const handleGasConfigChange = async (newGas: GasConfig) => {
+  const handleGasConfigChange = (newGas: GasConfig) => {
     setGasConfig(newGas);
-    await persistSaveGasConfig(newGas, recipes, ingredients, conversions);
-    broadcastCatalogMutation({ action: 'update_gas_config' });
+    if (gasSaveTimer.current !== undefined) {
+      window.clearTimeout(gasSaveTimer.current);
+    }
+    gasSaveTimer.current = window.setTimeout(async () => {
+      const res = await persistSaveGasConfig(newGas, recipes, ingredients, conversions);
+      if (!res.success) {
+        console.error('Save failed (gas settings):', res.error);
+        setGasConfig(lastSavedGas.current);
+        notify.error('Could not save the gas settings. The previous values were restored.');
+        return;
+      }
+      lastSavedGas.current = newGas;
+      broadcastCatalogMutation({ action: 'update_gas_config' });
+    }, 700);
   };
 
   // Recipes actions (Targeted Persistence)
@@ -360,7 +400,7 @@ export default function App() {
       conversions,
       gasConfig
     );
-    if (res.success) {
+    if (reportSaveResult('the recipe', res)) {
       setRecipes(res.recipes);
       setIngredients(res.ingredients);
       setSelectedRecipeId(recipeToSave.id);
@@ -399,7 +439,7 @@ export default function App() {
 
   const handleDeleteRecipe = async (recipeId: string) => {
     const res = await persistDeleteRecipe(recipeId, recipes);
-    if (res.success) {
+    if (reportSaveResult('the recipe', res)) {
       setRecipes(res.recipes);
       if (selectedRecipeId === recipeId) {
         setSelectedRecipeId(res.recipes.length > 0 ? res.recipes[0].id : null);
@@ -431,6 +471,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50/50 text-slate-800 font-sans flex flex-col antialiased">
+      <Toaster />
       
       {/* Visual Navigation Banner */}
       <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-100/90 shadow-2xs">
