@@ -5,9 +5,8 @@
  */
 
 import supabase from '../supabaseClient';
-import { Ingredient, TeaspoonConversion, GasConfig, Recipe, DishServingCost } from '../types';
+import { Ingredient, TeaspoonConversion, GasConfig, Recipe } from '../types';
 import { ProposedChangeSet } from '../server/ai/proposalTypes';
-import { calculateDefaultServingCost } from '../utils';
 import { generateDatabaseSnapshotHash } from './proposalGenerator';
 import { areIngredientsEquivalent } from './ingredientMatcher';
 import { broadcastCatalogMutation } from './crossTabSync';
@@ -262,38 +261,6 @@ export function findAffectedRecipeIds(
   }
 
   return Array.from(affected);
-}
-
-/**
- * Recalculates and persists dish serving costs for specific or all recipes
- */
-export async function recalculateAndPersistDishCosts(
-  recipes: Recipe[],
-  ingredients: Ingredient[],
-  conversions: TeaspoonConversion[],
-  gasConfig: GasConfig,
-  targetRecipeIds?: string[]
-): Promise<DishServingCost[]> {
-  const targetRecipes = targetRecipeIds && targetRecipeIds.length > 0
-    ? recipes.filter(r => targetRecipeIds.includes(r.id))
-    : recipes;
-
-  const dishCosts: DishServingCost[] = targetRecipes.map(recipe =>
-    calculateDefaultServingCost(recipe, ingredients, conversions, gasConfig)
-  );
-
-  if (dishCosts.length > 0) {
-    try {
-      const { error } = await supabase.from('dish_costs').upsert(dishCosts);
-      if (error) {
-        console.warn('Dish costs upsert warning (table may be optional):', error.message);
-      }
-    } catch (e) {
-      console.warn('Failed to persist dish costs:', e);
-    }
-  }
-
-  return dishCosts;
 }
 
 /**
@@ -572,7 +539,7 @@ export async function persistProposedChangeSet(
 
     const nextRecipes = [...createdRecipes, ...liveCatalog.recipes];
 
-    // 5f. Find affected recipes and recalculate their dish costs using fresh live catalog
+    // 5f. Find affected recipes (reported back to the UI; costs are computed live, nothing is stored)
     const changedIngIds = [...createdIngredients.map(i => i.id), ...modifiedIngredients.map(i => i.id)];
     const changedConvNames = allConversionsToSave.map(c => c.name);
     const isGasChanged = !!proposal.operations.gasConfigUpdate;
@@ -581,8 +548,6 @@ export async function persistProposedChangeSet(
     createdRecipes.forEach(r => {
       if (!affectedIds.includes(r.id)) affectedIds.push(r.id);
     });
-
-    await recalculateAndPersistDishCosts(nextRecipes, nextIngredients, nextConversions, nextGasConfig, affectedIds);
 
     broadcastCatalogMutation({ action: 'proposal_persisted', proposalId: proposal.id });
 
@@ -659,10 +624,6 @@ export async function persistUpdateIngredient(
     if (error) throw error;
 
     const nextIngredients = currentIngredients.map(i => (i.id === ingredient.id ? safeIngredient : i));
-    const affected = findAffectedRecipeIds(currentRecipes, [ingredient.id], [], false);
-    if (affected.length > 0) {
-      await recalculateAndPersistDishCosts(currentRecipes, nextIngredients, currentConversions, currentGasConfig, affected);
-    }
 
     return { success: true, ingredients: nextIngredients };
   } catch (e: any) {
@@ -699,11 +660,6 @@ export async function persistSaveConversion(
       ? currentConversions.map(c => (c.id === conversion.id ? conversion : c))
       : [conversion, ...currentConversions];
 
-    const affected = findAffectedRecipeIds(currentRecipes, [], [conversion.name], false);
-    if (affected.length > 0) {
-      await recalculateAndPersistDishCosts(currentRecipes, currentIngredients, nextConversions, currentGasConfig, affected);
-    }
-
     return { success: true, conversions: nextConversions };
   } catch (e: any) {
     return { success: false, conversions: currentConversions, error: e.message };
@@ -732,11 +688,6 @@ export async function persistSaveGasConfig(
   try {
     const { error } = await supabase.from('gas_config').upsert([{ id: 'singleton', ...gasConfig }]);
     if (error) throw error;
-
-    const affected = currentRecipes.filter(r => r.cookingTimeMins > 0).map(r => r.id);
-    if (affected.length > 0) {
-      await recalculateAndPersistDishCosts(currentRecipes, currentIngredients, currentConversions, gasConfig, affected);
-    }
 
     return { success: true, gasConfig };
   } catch (e: any) {
@@ -794,8 +745,6 @@ export async function persistSaveRecipe(
       ? currentRecipes.map(r => (r.id === finalizedRecipe.id ? finalizedRecipe : r))
       : [finalizedRecipe, ...currentRecipes];
 
-    await recalculateAndPersistDishCosts(nextRecipes, nextIngredients, currentConversions, currentGasConfig, [finalizedRecipe.id]);
-
     return {
       success: true,
       recipes: nextRecipes,
@@ -811,10 +760,7 @@ export async function persistDeleteRecipe(
   currentRecipes: Recipe[]
 ): Promise<{ success: boolean; recipes: Recipe[]; error?: string }> {
   try {
-    const [{ error: recipeError }, { error: costError }] = await Promise.all([
-      supabase.from('recipes').delete().eq('id', recipeId),
-      supabase.from('dish_costs').delete().eq('recipeId', recipeId),
-    ]);
+    const { error: recipeError } = await supabase.from('recipes').delete().eq('id', recipeId);
     if (recipeError) throw recipeError;
     return { success: true, recipes: currentRecipes.filter(r => r.id !== recipeId) };
   } catch (e: any) {
