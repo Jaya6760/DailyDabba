@@ -61,12 +61,13 @@ export function broadcastCatalogMutation(details?: Record<string, any>): void {
   if (channel) {
     try {
       channel.postMessage(event);
+      return;
     } catch (err) {
       console.warn('Failed to post to BroadcastChannel:', err);
     }
   }
 
-  // Also write to localStorage to support storage event fallback
+  // Fallback to localStorage only if BroadcastChannel is unavailable or posting failed
   try {
     if (root.localStorage) {
       root.localStorage.setItem(STORAGE_KEY, JSON.stringify(event));

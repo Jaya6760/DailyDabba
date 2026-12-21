@@ -61,7 +61,9 @@ export default function App() {
   const [conversions, setConversions] = useState<TeaspoonConversion[]>(initialConversions);
   const [gasConfig, setGasConfig] = useState<GasConfig>(initialGasConfig);
   const lastSavedGas = useRef<GasConfig>(gasConfig);
-  const gasSaveTimer = useRef<number | undefined>(undefined);
+  const gasSaveSeq = useRef(0);
+  const gasSaveInFlight = useRef(0);
+  const lastReloadAt = useRef(0);
   const [recipes, setRecipes] = useState<Recipe[]>(initialRecipes);
 
   const [isDbLoaded, setIsDbLoaded] = useState(false);
@@ -137,6 +139,7 @@ export default function App() {
   };
 
   const reloadCatalogFromDatabase = React.useCallback(async () => {
+    lastReloadAt.current = Date.now();
     try {
       const [{ data: ingredientsData, error: ingErr }, { data: conversionsData, error: convErr }, { data: gasData, error: gasErr }, { data: recipesData, error: recipesErr }] = await Promise.all([
         supabase.from('ingredients').select('*'),
@@ -151,7 +154,7 @@ export default function App() {
 
       if (ingredientsData && ingredientsData.length > 0) setIngredients((ingredientsData as Ingredient[]).map(withDerivedRate));
       if (conversionsData && conversionsData.length > 0) setConversions(conversionsData as TeaspoonConversion[]);
-      if (gasData && gasData.length > 0) {
+      if (gasData && gasData.length > 0 && gasSaveInFlight.current === 0) {
         const loadedGas = gasData[0] as GasConfig & { id: string };
         setGasConfig(loadedGas);
         lastSavedGas.current = loadedGas;
@@ -219,6 +222,8 @@ export default function App() {
 
     // Window focus listener: when switching back to this tab, refresh data
     const handleFocus = () => {
+      if (gasSaveInFlight.current > 0) return;
+      if (Date.now() - lastReloadAt.current < 3000) return;
       reloadCatalogFromDatabase();
     };
     window.addEventListener('focus', handleFocus);
@@ -226,9 +231,6 @@ export default function App() {
     return () => {
       unsubscribe();
       window.removeEventListener('focus', handleFocus);
-      if (gasSaveTimer.current !== undefined) {
-        window.clearTimeout(gasSaveTimer.current);
-      }
     };
   }, [reloadCatalogFromDatabase]);
 
@@ -372,13 +374,13 @@ export default function App() {
   };
 
   // Gas Config Changes (Targeted Persistence)
-  const handleGasConfigChange = (newGas: GasConfig) => {
+  const handleGasConfigChange = async (newGas: GasConfig) => {
     setGasConfig(newGas);
-    if (gasSaveTimer.current !== undefined) {
-      window.clearTimeout(gasSaveTimer.current);
-    }
-    gasSaveTimer.current = window.setTimeout(async () => {
+    const seq = ++gasSaveSeq.current;
+    gasSaveInFlight.current += 1;
+    try {
       const res = await persistSaveGasConfig(newGas, recipes, ingredients, conversions);
+      if (seq !== gasSaveSeq.current) return;
       if (!res.success) {
         console.error('Save failed (gas settings):', res.error);
         setGasConfig(lastSavedGas.current);
@@ -387,7 +389,9 @@ export default function App() {
       }
       lastSavedGas.current = newGas;
       broadcastCatalogMutation({ action: 'update_gas_config' });
-    }, 700);
+    } finally {
+      gasSaveInFlight.current -= 1;
+    }
   };
 
   // Recipes actions (Targeted Persistence)

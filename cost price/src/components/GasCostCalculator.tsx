@@ -6,6 +6,8 @@
 import React, { useState, useEffect } from 'react';
 import { GasConfig } from '../types';
 import { calculateGasCosts } from '../utils';
+import { sanitizeDecimalInput, parseDecimalDraft } from '../utils/numberInput';
+import { notify } from '../services/notify';
 import { Flame, Info, DollarSign, Scale, Hourglass } from 'lucide-react';
 
 interface GasCostCalculatorProps {
@@ -17,47 +19,88 @@ export default function GasCostCalculator({ config, onChange }: GasCostCalculato
   const [cylinderPrice, setCylinderPrice] = useState(config.cylinderPrice.toString());
   const [cylinderWeight, setCylinderWeight] = useState(config.cylinderWeightKg.toString());
   const [consumptionRate, setConsumptionRate] = useState(config.consumptionRateKgHour.toString());
+  const [focusedField, setFocusedField] = useState<'price' | 'weight' | 'rate' | null>(null);
 
   useEffect(() => {
-    setCylinderPrice(config.cylinderPrice.toString());
-  }, [config.cylinderPrice]);
+    if (focusedField !== 'price') {
+      setCylinderPrice(config.cylinderPrice.toString());
+    }
+  }, [config.cylinderPrice, focusedField]);
 
   useEffect(() => {
-    setCylinderWeight(config.cylinderWeightKg.toString());
-  }, [config.cylinderWeightKg]);
+    if (focusedField !== 'weight') {
+      setCylinderWeight(config.cylinderWeightKg.toString());
+    }
+  }, [config.cylinderWeightKg, focusedField]);
 
   useEffect(() => {
-    setConsumptionRate(config.consumptionRateKgHour.toString());
-  }, [config.consumptionRateKgHour]);
+    if (focusedField !== 'rate') {
+      setConsumptionRate(config.consumptionRateKgHour.toString());
+    }
+  }, [config.consumptionRateKgHour, focusedField]);
 
   const handlePriceChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
-    setCylinderPrice(value);
-    const val = parseFloat(value);
-    if (!Number.isNaN(val)) {
-      onChange({ ...config, cylinderPrice: val });
-    }
+    setCylinderPrice(sanitizeDecimalInput(e.target.value));
   };
 
   const handleWeightChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
-    setCylinderWeight(value);
-    const val = parseFloat(value);
-    if (!Number.isNaN(val)) {
-      onChange({ ...config, cylinderWeightKg: val });
-    }
+    setCylinderWeight(sanitizeDecimalInput(e.target.value));
   };
 
   const handleRateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.value;
-    setConsumptionRate(value);
-    const val = parseFloat(value);
-    if (!Number.isNaN(val)) {
-      onChange({ ...config, consumptionRateKgHour: val });
+    setConsumptionRate(sanitizeDecimalInput(e.target.value));
+  };
+
+  const commitField = (field: 'price' | 'weight' | 'rate') => {
+    if (field === 'price') {
+      const val = parseDecimalDraft(cylinderPrice);
+      if (val === null || val < 0) {
+        setCylinderPrice(config.cylinderPrice.toString());
+        notify.error('Enter a valid number for Cylinder Price.');
+        return;
+      }
+      if (val !== config.cylinderPrice) {
+        onChange({ ...config, cylinderPrice: val });
+      }
+    } else if (field === 'weight') {
+      const val = parseDecimalDraft(cylinderWeight);
+      if (val === null || val <= 0) {
+        setCylinderWeight(config.cylinderWeightKg.toString());
+        notify.error('Enter a valid number for Cylinder Weight.');
+        return;
+      }
+      if (val !== config.cylinderWeightKg) {
+        onChange({ ...config, cylinderWeightKg: val });
+      }
+    } else {
+      const val = parseDecimalDraft(consumptionRate);
+      if (val === null || val < 0) {
+        setConsumptionRate(config.consumptionRateKgHour.toString());
+        notify.error('Enter a valid number for Consumption.');
+        return;
+      }
+      if (val !== config.consumptionRateKgHour) {
+        onChange({ ...config, consumptionRateKgHour: val });
+      }
     }
   };
 
-  const calcs = calculateGasCosts(config);
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.currentTarget.blur();
+    }
+  };
+
+  const parsedPrice = parseDecimalDraft(cylinderPrice);
+  const parsedWeight = parseDecimalDraft(cylinderWeight);
+  const parsedRate = parseDecimalDraft(consumptionRate);
+  const previewConfig: GasConfig = {
+    cylinderPrice: parsedPrice !== null ? parsedPrice : config.cylinderPrice,
+    cylinderWeightKg: parsedWeight !== null && parsedWeight > 0 ? parsedWeight : config.cylinderWeightKg,
+    consumptionRateKgHour: parsedRate !== null ? parsedRate : config.consumptionRateKgHour,
+  };
+
+  const calcs = calculateGasCosts(previewConfig);
 
   return (
     <div id="gas-cost-calculator" className="bg-white rounded-2xl shadow-sm border border-slate-100 p-6">
@@ -82,11 +125,16 @@ export default function GasCostCalculator({ config, onChange }: GasCostCalculato
               ₹
             </span>
             <input
-              type="number"
+              type="text"
+              inputMode="decimal"
               value={cylinderPrice}
+              onFocus={() => setFocusedField('price')}
               onChange={handlePriceChange}
-              step="1"
-              min="0"
+              onBlur={() => {
+                commitField('price');
+                setFocusedField(null);
+              }}
+              onKeyDown={handleKeyDown}
               className="w-full pl-8 pr-4 py-2.5 text-sm font-semibold bg-slate-50 border border-slate-100 focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 outline-none rounded-xl transition-all"
               placeholder="e.g., 950"
             />
@@ -100,11 +148,16 @@ export default function GasCostCalculator({ config, onChange }: GasCostCalculato
           </label>
           <div className="relative rounded-xl overflow-hidden shadow-sm">
             <input
-              type="number"
+              type="text"
+              inputMode="decimal"
               value={cylinderWeight}
+              onFocus={() => setFocusedField('weight')}
               onChange={handleWeightChange}
-              step="0.1"
-              min="0.1"
+              onBlur={() => {
+                commitField('weight');
+                setFocusedField(null);
+              }}
+              onKeyDown={handleKeyDown}
               className="w-full px-4 py-2.5 text-sm font-semibold bg-slate-50 border border-slate-100 focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 outline-none rounded-xl transition-all"
               placeholder="e.g., 14.2"
             />
@@ -121,11 +174,16 @@ export default function GasCostCalculator({ config, onChange }: GasCostCalculato
           </label>
           <div className="relative rounded-xl overflow-hidden shadow-sm">
             <input
-              type="number"
+              type="text"
+              inputMode="decimal"
               value={consumptionRate}
+              onFocus={() => setFocusedField('rate')}
               onChange={handleRateChange}
-              step="0.01"
-              min="0"
+              onBlur={() => {
+                commitField('rate');
+                setFocusedField(null);
+              }}
+              onKeyDown={handleKeyDown}
               className="w-full px-4 py-2.5 text-sm font-semibold bg-slate-50 border border-slate-100 focus:bg-white focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 outline-none rounded-xl transition-all"
               placeholder="e.g., 0.25"
             />
@@ -176,10 +234,10 @@ export default function GasCostCalculator({ config, onChange }: GasCostCalculato
           <Info className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
           <div>
             <p>
-              Gas Cost/kg = ₹{config.cylinderPrice} / {config.cylinderWeightKg} kg = <strong>₹{calcs.costPerKg.toFixed(2)}</strong>.
+              Gas Cost/kg = ₹{previewConfig.cylinderPrice} / {previewConfig.cylinderWeightKg} kg = <strong>₹{calcs.costPerKg.toFixed(2)}</strong>.
             </p>
             <p>
-              Gas Cost/Hour = ₹{calcs.costPerKg.toFixed(2)} × {config.consumptionRateKgHour} kg = <strong>₹{calcs.costPerHour.toFixed(2)}</strong>.
+              Gas Cost/Hour = ₹{calcs.costPerKg.toFixed(2)} × {previewConfig.consumptionRateKgHour} kg = <strong>₹{calcs.costPerHour.toFixed(2)}</strong>.
             </p>
             <p>
               Gas Cost/Minute = ₹{calcs.costPerHour.toFixed(2)} / 60 = <strong className="text-teal-600">₹{calcs.costPerMinute.toFixed(4)}</strong> which will be used in culinary costing.
